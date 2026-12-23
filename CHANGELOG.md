@@ -172,6 +172,8 @@ API may change between minor versions.
 
 ### Fixed
 
+- Model registry: missing deployment or performance details no longer prevent audit entries, and invalid registrations and missing performance statuses are rejected before saving (#311).
+
 - `InMemoryModelRegistry.getAuditHistory` now returns an unmodifiable snapshot copy (`List.copyOf`) so callers cannot mutate the internal audit trail (#309).
 
 - **Build and CI:** `regulus-ai-bom` now constrains every published library (`regulus-ai-llm`, `regulus-ai-model-registry`, `regulus-ai-persistence`), with a comment explaining the Gradle plugin exclusion; CI publishes to `mavenLocal()`, checks for empty container artefacts, and compiles a project scaffolded by the freshly built CLI (#6).

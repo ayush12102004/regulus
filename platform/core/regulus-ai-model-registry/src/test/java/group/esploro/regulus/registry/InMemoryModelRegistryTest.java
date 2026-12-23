@@ -2,8 +2,13 @@ package group.esploro.regulus.registry;
 
 import group.esploro.regulus.registry.ModelRegistryEntry.ModelType;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -12,6 +17,70 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 class InMemoryModelRegistryTest {
 
     private final InMemoryModelRegistry registry = new InMemoryModelRegistry();
+
+    @ParameterizedTest
+    @ValueSource(strings = {"name", "version", "riskTier", "status"})
+    void rejectsMissingRegistrationFieldsBeforeSaving(String field) {
+        var builder = ModelRegistryEntry.builder().modelId("id").name("m").version("1").type(ModelType.LLM);
+        switch (field) {
+            case "name" -> builder.name(null);
+            case "version" -> builder.version(null);
+            case "riskTier" -> builder.riskTier(null);
+            case "status" -> builder.status(null);
+        }
+
+        assertThatThrownBy(() -> registry.register(builder.build()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage(field + " is required");
+        assertThat(registry.getModelCount()).isZero();
+        assertThat(registry.getAuditHistory("id")).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"PROD,", ",eu-west", ",", "PROD,eu-west"})
+    void deploymentAuditsOnlySuppliedDetails(String environment, String region) {
+        String id = register("m", "1").modelId();
+        var deployment = new ModelRegistryEntry.Deployment(environment, "GCP", region,
+                Instant.now(), "ops", "c1", Map.of());
+
+        registry.recordDeployment(id, deployment);
+
+        assertThat(registry.getById(id).orElseThrow().status()).isEqualTo(ModelRegistryEntry.ModelStatus.DEPLOYED);
+        var history = registry.getAuditHistory(id);
+        assertThat(history).extracting(ModelRegistry.ModelAuditEntry::action).containsExactly("REGISTER", "DEPLOYMENT");
+        var details = history.getLast().details();
+        assertThat(details.values()).doesNotContainNull();
+        assertThat(details.get("environment")).isEqualTo(environment);
+        assertThat(details.get("region")).isEqualTo(region);
+    }
+
+    @Test
+    void missingDeploymentLeavesModelAndAuditHistoryUnchanged() {
+        var original = register("m", "1");
+        String id = original.modelId();
+        var history = registry.getAuditHistory(id);
+
+        assertThatThrownBy(() -> registry.recordDeployment(id, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("deployment is required");
+        assertThat(registry.getById(id)).contains(original);
+        assertThat(registry.getAuditHistory(id)).isEqualTo(history);
+    }
+
+    @Test
+    void recordsPerformanceAlertWithoutMetrics() {
+        String id = register("m", "1").modelId();
+        var performance = new ModelRegistryEntry.Performance(null, Map.of(), Instant.now(),
+                ModelRegistryEntry.Performance.PerformanceStatus.DEGRADED);
+
+        registry.recordPerformance(id, performance);
+
+        assertThat(registry.getById(id).orElseThrow().performance()).isEqualTo(performance);
+        var history = registry.getAuditHistory(id);
+        assertThat(history).extracting(ModelRegistry.ModelAuditEntry::action)
+                .containsExactly("REGISTER", "PERFORMANCE_ALERT");
+        assertThat(history.getLast().details()).isEmpty();
+    }
 
     @Test
     void getLatestVersionOrdersVersionsNumericallyNotAsStrings() {
@@ -98,8 +167,33 @@ class InMemoryModelRegistryTest {
                 .isInstanceOf(UnsupportedOperationException.class);
     }
 
-    private void register(String name, String version) {
-        registry.register(ModelRegistryEntry.builder()
+    @Test
+    void rejectsMissingPerformanceStatusBeforeSaving() {
+        String id = register("m", "1").modelId();
+        var performance = new ModelRegistryEntry.Performance(Map.of(), Map.of(), Instant.now(), null);
+
+        assertThatThrownBy(() -> registry.recordPerformance(id, performance))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("performance status is required");
+        assertThat(registry.getById(id).orElseThrow().performance()).isNull();
+        assertThat(registry.getAuditHistory(id)).hasSize(1);
+    }
+
+    @Test
+    void preservesMetricsForPerformanceAlerts() {
+        String id = register("m", "1").modelId();
+        var metrics = Map.of("accuracy", 0.7);
+        var performance = new ModelRegistryEntry.Performance(metrics, Map.of(), Instant.now(),
+                ModelRegistryEntry.Performance.PerformanceStatus.CRITICAL);
+
+        registry.recordPerformance(id, performance);
+
+        assertThat(registry.getAuditHistory(id).getLast().details()).containsOnlyKeys("metrics")
+                .containsEntry("metrics", metrics);
+    }
+
+    private ModelRegistryEntry register(String name, String version) {
+        return registry.register(ModelRegistryEntry.builder()
                 .name(name)
                 .version(version)
                 .type(ModelType.LLM)

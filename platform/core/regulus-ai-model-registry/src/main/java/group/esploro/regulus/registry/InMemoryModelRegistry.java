@@ -28,6 +28,11 @@ public class InMemoryModelRegistry implements ModelRegistry {
 
     @Override
     public ModelRegistryEntry register(ModelRegistryEntry entry) {
+        requireField(entry.name(), "name");
+        requireField(entry.version(), "version");
+        requireField(entry.riskTier(), "riskTier");
+        requireField(entry.status(), "status");
+
         String modelId = entry.modelId() != null ? entry.modelId() : generateModelId(entry);
 
         ModelRegistryEntry registered = ModelRegistryEntry.builder()
@@ -49,12 +54,13 @@ public class InMemoryModelRegistry implements ModelRegistry {
             .updatedBy(entry.updatedBy())
             .build();
 
-        models.put(modelId, registered);
-        recordAudit(modelId, "REGISTER", null, registered.status().name(), entry.updatedBy(), Map.of(
+        Map<String, Object> details = Map.of(
             "name", entry.name(),
             "version", entry.version(),
             "riskTier", entry.riskTier().name()
-        ));
+        );
+        models.put(modelId, registered);
+        recordAudit(modelId, "REGISTER", null, registered.status().name(), entry.updatedBy(), details);
 
         log.info("Registered model: {} v{} ({})", entry.name(), entry.version(), modelId);
         return registered;
@@ -226,6 +232,10 @@ public class InMemoryModelRegistry implements ModelRegistry {
             throw new ModelNotFoundException(modelId);
         }
 
+        requireField(deployment, "deployment");
+        Map<String, Object> details = deploymentDetails(deployment);
+        String previousState = existing.status().name();
+
         ModelRegistryEntry updated = ModelRegistryEntry.builder()
             .modelId(existing.modelId())
             .name(existing.name())
@@ -246,11 +256,7 @@ public class InMemoryModelRegistry implements ModelRegistry {
             .build();
 
         models.put(modelId, updated);
-        recordAudit(modelId, "DEPLOYMENT", existing.status().name(), "DEPLOYED",
-            deployment.deployedBy(), Map.of(
-                "environment", deployment.environment(),
-                "region", deployment.region()
-            ));
+        recordAudit(modelId, "DEPLOYMENT", previousState, "DEPLOYED", deployment.deployedBy(), details);
 
         log.info("Recorded deployment for model: {} to {}", modelId, deployment.environment());
         return updated;
@@ -262,6 +268,9 @@ public class InMemoryModelRegistry implements ModelRegistry {
         if (existing == null) {
             throw new ModelNotFoundException(modelId);
         }
+
+        requireField(performance.status(), "performance status");
+        Map<String, Object> details = performance.metrics() == null ? Map.of() : Map.of("metrics", performance.metrics());
 
         ModelRegistryEntry updated = ModelRegistryEntry.builder()
             .modelId(existing.modelId())
@@ -286,7 +295,7 @@ public class InMemoryModelRegistry implements ModelRegistry {
 
         if (performance.status() != ModelRegistryEntry.Performance.PerformanceStatus.NOMINAL) {
             recordAudit(modelId, "PERFORMANCE_ALERT", "NOMINAL", performance.status().name(),
-                "system", Map.of("metrics", performance.metrics()));
+                "system", details);
         }
 
         log.debug("Recorded performance for model: {} - {}", modelId, performance.status());
@@ -369,6 +378,23 @@ public class InMemoryModelRegistry implements ModelRegistry {
 
     private static boolean isNumber(String part) {
         return !part.isEmpty() && part.chars().allMatch(c -> c >= '0' && c <= '9');
+    }
+
+    private static Map<String, Object> deploymentDetails(ModelRegistryEntry.Deployment deployment) {
+        Map<String, Object> details = new HashMap<>();
+        if (deployment.environment() != null) {
+            details.put("environment", deployment.environment());
+        }
+        if (deployment.region() != null) {
+            details.put("region", deployment.region());
+        }
+        return Map.copyOf(details);
+    }
+
+    private static void requireField(Object value, String field) {
+        if (value == null) {
+            throw new IllegalArgumentException(field + " is required");
+        }
     }
 
     private void recordAudit(String modelId, String action, String previousState,
