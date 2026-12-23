@@ -1,5 +1,6 @@
 package group.esploro.regulus.registry;
 
+import group.esploro.regulus.registry.ModelRegistryEntry.Performance.PerformanceStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -269,7 +270,11 @@ public class InMemoryModelRegistry implements ModelRegistry {
             throw new ModelNotFoundException(modelId);
         }
 
-        requireField(performance.status(), "performance status");
+        PerformanceStatus current = performance.status();
+        requireField(current, "performance status");
+        PerformanceStatus previous = Optional.ofNullable(existing.performance())
+            .map(ModelRegistryEntry.Performance::status)
+            .orElse(PerformanceStatus.UNKNOWN);
         Map<String, Object> details = performance.metrics() == null ? Map.of() : Map.of("metrics", performance.metrics());
 
         ModelRegistryEntry updated = ModelRegistryEntry.builder()
@@ -293,9 +298,12 @@ public class InMemoryModelRegistry implements ModelRegistry {
 
         models.put(modelId, updated);
 
-        if (performance.status() != ModelRegistryEntry.Performance.PerformanceStatus.NOMINAL) {
-            recordAudit(modelId, "PERFORMANCE_ALERT", "NOMINAL", performance.status().name(),
-                "system", details);
+        if (current != previous) {
+            if (current != PerformanceStatus.NOMINAL) {
+                recordAudit(modelId, "PERFORMANCE_ALERT", previous.name(), current.name(), "system", details);
+            } else if (previous != PerformanceStatus.UNKNOWN) {
+                recordAudit(modelId, "PERFORMANCE_RECOVERED", previous.name(), current.name(), "system", details);
+            }
         }
 
         log.debug("Recorded performance for model: {} - {}", modelId, performance.status());

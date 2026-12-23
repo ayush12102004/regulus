@@ -172,6 +172,8 @@ API may change between minor versions.
 
 ### Fixed
 
+- Model performance alerts now show the previous recorded status. Recoveries are audited and repeated readings of the same status no longer create duplicate alerts (#310).
+
 - Model registry: missing deployment or performance details no longer prevent audit entries, and invalid registrations and missing performance statuses are rejected before saving (#311).
 
 - `InMemoryModelRegistry.getAuditHistory` now returns an unmodifiable snapshot copy (`List.copyOf`) so callers cannot mutate the internal audit trail (#309).

@@ -1,6 +1,8 @@
 package group.esploro.regulus.registry;
 
 import group.esploro.regulus.registry.ModelRegistryEntry.ModelType;
+import group.esploro.regulus.registry.ModelRegistryEntry.Performance;
+import group.esploro.regulus.registry.ModelRegistryEntry.Performance.PerformanceStatus;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -65,6 +67,67 @@ class InMemoryModelRegistryTest {
                 .hasMessage("deployment is required");
         assertThat(registry.getById(id)).contains(original);
         assertThat(registry.getAuditHistory(id)).isEqualTo(history);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "DEGRADED, UNKNOWN, PERFORMANCE_ALERT",
+            "DEGRADED, NOMINAL, PERFORMANCE_ALERT",
+            "CRITICAL, DEGRADED, PERFORMANCE_ALERT",
+            "NOMINAL, CRITICAL, PERFORMANCE_RECOVERED"
+    })
+    void auditsPerformanceTransitions(PerformanceStatus next, PerformanceStatus previous, String action) {
+        String id = register("m", "1").modelId();
+        if (previous != PerformanceStatus.UNKNOWN) {
+            registry.recordPerformance(id, measurement(previous, 0.6));
+        }
+        var reading = measurement(next, 0.8);
+
+        registry.recordPerformance(id, reading);
+
+        var event = registry.getAuditHistory(id).getLast();
+        assertThat(event.action()).isEqualTo(action);
+        assertThat(event.previousState()).isEqualTo(previous.name());
+        assertThat(event.newState()).isEqualTo(next.name());
+        assertThat(event.details()).containsEntry("metrics", reading.metrics());
+    }
+
+    @Test
+    void usesStoredPerformanceEvenWhenThereIsNoPreviousAlert() {
+        String id = registry.register(ModelRegistryEntry.builder()
+                .name("m").version("1").type(ModelType.LLM)
+                .performance(measurement(PerformanceStatus.DEGRADED, 0.7)).build()).modelId();
+
+        registry.recordPerformance(id, measurement(PerformanceStatus.CRITICAL, 0.4));
+
+        assertThat(registry.getAuditHistory(id).getLast().previousState()).isEqualTo("DEGRADED");
+    }
+
+    @Test
+    void repeatedStatusUpdatesMetricsWithoutAnotherAlert() {
+        String id = register("m", "1").modelId();
+        registry.recordPerformance(id, measurement(PerformanceStatus.DEGRADED, 0.7));
+        var latest = measurement(PerformanceStatus.DEGRADED, 0.6);
+
+        registry.recordPerformance(id, latest);
+
+        assertThat(registry.getById(id).orElseThrow().performance()).isEqualTo(latest);
+        assertThat(registry.getAuditHistory(id)).extracting(ModelRegistry.ModelAuditEntry::action)
+                .containsExactly("REGISTER", "PERFORMANCE_ALERT");
+    }
+
+    @Test
+    void firstNominalReadingIsNotARecovery() {
+        String id = register("m", "1").modelId();
+
+        registry.recordPerformance(id, measurement(PerformanceStatus.NOMINAL, 0.9));
+
+        assertThat(registry.getAuditHistory(id)).extracting(ModelRegistry.ModelAuditEntry::action)
+                .containsExactly("REGISTER");
+    }
+
+    private static Performance measurement(PerformanceStatus status, double accuracy) {
+        return new Performance(Map.of("accuracy", accuracy), Map.of(), Instant.EPOCH, status);
     }
 
     @Test
